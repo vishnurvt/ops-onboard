@@ -1,0 +1,90 @@
+[
+  {
+    "message_id": "EV-000",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340000",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL100",
+    "alternate_flight": "AL100"
+  },
+  {
+    "message_id": "EV-001",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340001",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL101",
+    "alternate_flight": "AL101"
+  },
+  {
+    "message_id": "EV-002",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340002",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL102",
+    "alternate_flight": "AL102"
+  },
+  {
+    "message_id": "EV-003",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340003",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL103",
+    "alternate_flight": "AL103"
+  },
+  {
+    "message_id": "EV-004",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340004",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL104",
+    "alternate_flight": "AL104"
+  },
+  {
+    "message_id": "EV-005",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340005",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL105",
+    "alternate_flight": "AL105"
+  },
+  {
+    "message_id": "EV-006",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340006",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL106",
+    "alternate_flight": "AL106"
+  },
+  {
+    "message_id": "EV-007",
+    "activity": "BSC",
+    "event_ts": "2026-10-20T14:03:00Z",
+    "fltNum": "AL100",
+    "bag_ref": "0012340007",
+    "stand_code": "A12",
+    "state_code": "SC",
+    "reference": "AL107",
+    "alternate_flight": "AL107"
+  }
+]

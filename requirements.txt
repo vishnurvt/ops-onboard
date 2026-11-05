@@ -1,0 +1,19 @@
+# HTTP interface and local ASGI server; the Streamlit UI also works independently.
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+# One validated domain contract, lightweight persistent storage, and file profiling.
+pydantic>=2.9,<3
+SQLAlchemy>=2.0,<3
+pandas>=2.2,<3
+# Declarative customer adapters and explainable name similarity; no model runtime.
+PyYAML>=6,<7
+rapidfuzz>=3.9,<4
+# Local workflow presentation and charts; assets do not require an external service.
+streamlit>=1.50,<2
+plotly>=5.24,<7
+# Real service, HTTP-client, and Streamlit workflow verification.
+pytest>=8,<10
+httpx>=0.27,<1
+# FastAPI file uploads and portable IANA timezone rules, including Windows.
+python-multipart>=0.0.18,<1
+tzdata>=2025.1

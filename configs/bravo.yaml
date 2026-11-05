@@ -1,0 +1,48 @@
+# Approved airline adapter: canonical field -> source column. No executable customer code.
+customer_id: bravo
+name: Airline Bravo
+description: CSV ramp export • snake_case • America/Chicago local time
+source_format: csv
+# Timezone is used only for permitted naive local times; explicit offsets normalize directly.
+timezone: America/Chicago
+timestamp_format: '%d/%m/%Y %H:%M:%S'
+require_timezone: false
+# The four base mappings identify what happened, when, its status and its unique event ID.
+mappings:
+  event_id: record_key
+  event_type: op_code
+  occurred_at: local_time
+  status: state_cd
+  flight_id: flight_no
+  gate: stand
+  baggage_id: luggage_ref
+  vehicle_id: tug_ref
+  mission_id: task_ref
+# Alias lists are fallback source names when the primary mapped value is absent.
+aliases: {}
+# Translate source activity codes explicitly into the supported canonical families.
+event_types:
+  ARR: flight_arrival
+  DEP: flight_departure
+  GCH: gate_change
+  BSC: baggage_scan
+  BTR: baggage_transfer
+  VST: vehicle_status
+  MAS: mission_assigned
+  MCO: mission_completed
+# Status targets must also be compatible with the specific event family.
+statuses:
+  AR: arrived
+  DP: departed
+  GC: changed
+  SC: scanned
+  DL: delivered
+  AV: available
+  AS: assigned
+  CO: completed
+# Cleanup is applied to uppercased flight identifiers, in listed order.
+flight_rewrites:
+  - pattern: '^B_0*'
+    replacement: BR
+# Hold missing flight/vehicle/mission dependencies for recovery rather than discarding them.
+strict_references: true

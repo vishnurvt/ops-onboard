@@ -1,0 +1,57 @@
+[
+  {
+    "eventId": "BAD-TIME",
+    "eventType": "BagScanned",
+    "eventTime": "2026-10-20T14:03:00Z",
+    "operationalStatus": "Scanned",
+    "flightNumber": "AL-100",
+    "gateCode": "A1",
+    "bagTag": "0012340000",
+    "vehicleId": "",
+    "missionId": ""
+  },
+  {
+    "eventId": "BAD-STATUS",
+    "eventType": "BagScanned",
+    "eventTime": "2026-10-20T14:03:00Z",
+    "operationalStatus": "Scanned",
+    "flightNumber": "AL-100",
+    "gateCode": "A1",
+    "bagTag": "0012340000",
+    "vehicleId": "",
+    "missionId": ""
+  },
+  {
+    "eventId": "BAD-TYPE",
+    "eventType": "BagScanned",
+    "eventTime": "2026-10-20T14:03:00Z",
+    "operationalStatus": "Scanned",
+    "flightNumber": "AL-100",
+    "gateCode": "A1",
+    "bagTag": "0012340000",
+    "vehicleId": "",
+    "missionId": ""
+  },
+  {
+    "eventId": "FIXED-MISSING-ID",
+    "eventType": "BagScanned",
+    "eventTime": "2026-10-20T14:03:00Z",
+    "operationalStatus": "Scanned",
+    "flightNumber": "AL-100",
+    "gateCode": "A1",
+    "bagTag": "0012340000",
+    "vehicleId": "",
+    "missionId": ""
+  },
+  {
+    "eventId": "DEPENDENCY-ZZ999",
+    "eventType": "FlightArrived",
+    "eventTime": "2026-10-20T14:00:00Z",
+    "operationalStatus": "Arrived",
+    "flightNumber": "ZZ999",
+    "gateCode": "A1",
+    "bagTag": "",
+    "vehicleId": "",
+    "missionId": ""
+  }
+]

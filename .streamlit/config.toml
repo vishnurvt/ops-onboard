@@ -1,0 +1,18 @@
+# A consistent local theme uses system typography and readable operational colors.
+[theme]
+base = "light"
+primaryColor = "#0D7C72"
+backgroundColor = "#F5F7FA"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#172B3A"
+font = "sans serif"
+
+# Bind to loopback; the parser independently enforces the same 5 MB upload boundary.
+[server]
+headless = true
+maxUploadSize = 5
+address = "127.0.0.1"
+
+# Disable usage telemetry for the offline local workspace.
+[browser]
+gatherUsageStats = false

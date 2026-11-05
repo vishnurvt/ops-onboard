@@ -1,0 +1,48 @@
+# Approved airline adapter: canonical field -> source column. No executable customer code.
+customer_id: alpha
+name: Airline Alpha
+description: JSON operations feed • camelCase • explicit UTC timestamps
+source_format: json
+# Timezone is used only for permitted naive local times; explicit offsets normalize directly.
+timezone: UTC
+require_timezone: true
+# The four base mappings identify what happened, when, its status and its unique event ID.
+mappings:
+  event_id: eventId
+  event_type: eventType
+  occurred_at: eventTime
+  status: operationalStatus
+  flight_id: flightNumber
+  gate: gateCode
+  baggage_id: bagTag
+  vehicle_id: vehicleId
+  mission_id: missionId
+# Alias lists are fallback source names when the primary mapped value is absent.
+aliases:
+  flight_id: [fltNum]
+# Translate source activity codes explicitly into the supported canonical families.
+event_types:
+  FlightArrived: flight_arrival
+  FlightDeparted: flight_departure
+  GateChanged: gate_change
+  BagScanned: baggage_scan
+  BagTransferred: baggage_transfer
+  VehicleUpdated: vehicle_status
+  MissionAssigned: mission_assigned
+  MissionCompleted: mission_completed
+# Status targets must also be compatible with the specific event family.
+statuses:
+  Arrived: arrived
+  Departed: departed
+  Changed: changed
+  Scanned: scanned
+  Delivered: delivered
+  Available: available
+  Assigned: assigned
+  Completed: completed
+# Cleanup is applied to uppercased flight identifiers, in listed order.
+flight_rewrites:
+  - pattern: '[ -]'
+    replacement: ''
+# Hold missing flight/vehicle/mission dependencies for recovery rather than discarding them.
+strict_references: true

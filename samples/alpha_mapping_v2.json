@@ -1,0 +1,14 @@
+[
+  {
+    "eventId": "MAPPING-DEMO-2",
+    "eventType": "FlightArrived",
+    "eventTime": "2026-10-20T14:00:00Z",
+    "operationalStatus": "Arrived",
+    "flightNumber": "AL-100",
+    "gateCode": "A1",
+    "bagTag": "",
+    "vehicleId": "",
+    "missionId": "",
+    "alternateGate": "C21"
+  }
+]
