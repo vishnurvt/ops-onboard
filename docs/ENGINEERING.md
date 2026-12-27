@@ -105,6 +105,35 @@ The lifecycle carries over: propose a mapping, approve it, import, explain, reco
 
 The dependency rules are the part most worth generalizing first. They are written as code for flights, vehicles and missions; declaring them beside the event types would let the importer and the checks work from one description. A second real example should drive that design, because one is not enough to know the right shape.
 
+## Using the API
+
+A customer pushes records under its own field names. In the airport example, that is an airline:
+
+```sh
+curl -X POST localhost:8000/customers/alpha/events -H 'Content-Type: application/json' -d '{"events": [
+  {"eventId": "EVT-9001", "eventType": "FlightArrived", "eventTime": "2026-10-20T14:00:00Z",
+   "operationalStatus": "Arrived", "flightNumber": "AL-900", "gateCode": "A1"},
+  {"eventId": "EVT-9002", "eventType": "BagScanned", "eventTime": "20 Oct, 2pm",
+   "operationalStatus": "Scanned", "flightNumber": "AL-900", "bagTag": "0012349001"}]}'
+```
+
+```jsonc
+{ "total": 2, "accepted": 1, "rejected": 1,   // some fields omitted
+  "problems": [{ "row": 2, "event_id": "EVT-9002", "category": "INVALID_TIMESTAMP",
+                 "message": "Invalid isoformat string: '20 Oct, 2pm'",
+                 "action": "Correct the timestamp or configured format/timezone. ..." }] }
+```
+
+The response explains each problem row, and sending the same batch again is safe.
+
+Downstream, every customer's events have the same shape. A reader resumes from the last cursor it stored:
+
+```sh
+curl 'localhost:8000/customers/alpha/events?after=0&limit=500'
+```
+
+Set `OPS_ONBOARD_API_KEYS` to require keys. A customer's key can send and read only its own data, and it cannot approve its own integration.
+
 ## Operating it
 
 | Setting | Purpose |
@@ -128,6 +157,18 @@ The dependency rules are the part most worth generalizing first. They are writte
 | `service.py`, `db.py`, `configuration.py` | Transactions, storage and versioned setups |
 | `api.py`, `auth.py`, `telemetry.py` | HTTP interface, keys, metrics and logs |
 | `guided_ui.py`, `workflow.py` | Workspace screens and draft preparation |
+
+## Development
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+python -m ruff check .
+python -m ops_onboard eval          # mapping quality
+python scripts/benchmark.py        # import speed
+```
+
+Set `OPS_ONBOARD_TEST_POSTGRES_URL` to run the same tests on PostgreSQL. CI runs them with SQLite on Linux and Windows and with PostgreSQL on Linux, then starts the Docker stack and checks it over HTTP.
 
 ## What I would do next
 
