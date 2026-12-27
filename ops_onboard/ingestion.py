@@ -10,7 +10,8 @@ import csv
 import io
 import json
 import re
-from datetime import datetime, timezone
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -18,10 +19,10 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airportops.configuration import get_config
-from airportops.db import Event, Issue, Record, Run
-from airportops.diagnostics import Finding
-from airportops.domain import CanonicalEvent, CustomerConfig, digest
+from ops_onboard.configuration import get_config
+from ops_onboard.db import Event, Issue, Record, Run
+from ops_onboard.diagnostics import Finding
+from ops_onboard.domain import CanonicalEvent, CustomerConfig, digest
 
 MAX_BYTES = 5 * 1024 * 1024
 # Bound synchronous work at both the transport and record-count boundaries.
@@ -33,13 +34,18 @@ MAX_RECORDS = 10000
 # Entirely unreadable files fail before a run exists; malformed individual JSON entries and CSV
 # rows are left for record-level diagnostics. The limits keep synchronous local processing
 # predictable.
+def reject_constant(name: str):
+    # NaN and Infinity are not JSON, and PostgreSQL refuses to store them.
+    raise ValueError(f"Cannot parse JSON: {name} is not a valid JSON value")
+
+
 def parse_source(content: bytes, source_format: str) -> list[Any]:
     if len(content) > MAX_BYTES:
         raise ValueError("Source exceeds the 5 MB limit")
     try:
         text = content.decode("utf-8-sig")
         if source_format == "json":
-            rows = json.loads(text)
+            rows = json.loads(text, parse_constant=reject_constant)
             if isinstance(rows, dict):
                 rows = rows.get("events", [rows])
             if not isinstance(rows, list):
@@ -71,12 +77,22 @@ def normalize_timestamp(raw: str, config: CustomerConfig) -> str:
         zone = ZoneInfo(config.timezone)
         first, second = stamp.replace(tzinfo=zone, fold=0), stamp.replace(tzinfo=zone, fold=1)
         # Reject DST gaps and folds rather than choosing a silent interpretation.
-        if first.astimezone(timezone.utc).astimezone(zone).replace(tzinfo=None) != stamp:
+        if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != stamp:
             raise ValueError("Nonexistent local time during daylight saving transition")
         if first.utcoffset() != second.utcoffset():
             raise ValueError("Ambiguous local time; provide an explicit offset")
         stamp = first
-    return stamp.astimezone(timezone.utc).isoformat()
+    return stamp.astimezone(UTC).isoformat()
+
+
+# JSON can carry NUL characters and unpaired surrogates that a database text column cannot hold.
+# One such value must reject its own row, never the batch around it.
+def storable(value: str) -> bool:
+    return printable(value) == value
+
+
+def printable(value: str) -> str:
+    return value.replace("\x00", "\ufffd").encode("utf-8", "replace").decode("utf-8")
 
 
 # Convert one source record without touching the database. Approved column mappings and aliases
@@ -98,6 +114,9 @@ def normalize(raw: Any, config: CustomerConfig) -> tuple[dict | None, list[Findi
             continue
         if not isinstance(value, str):
             findings.append(Finding("INVALID_DATA_TYPE", f"{source} must be a string, received {type(value).__name__}", [source]))
+            continue
+        if not storable(value):
+            findings.append(Finding("INVALID_DATA_TYPE", f"{source} contains characters that cannot be stored as text", [source]))
             continue
         if value.strip():
             values[target] = value.strip()
@@ -139,18 +158,22 @@ def normalize(raw: Any, config: CustomerConfig) -> tuple[dict | None, list[Findi
 # Attach a structured finding to its customer, run, and optional source record. File-level setup
 # or schema-drift findings have no single affected record.
 def add_issue(session: Session, run: Run, record: Record | None, finding: Finding) -> None:
-    session.add(Issue(customer_id=run.customer_id, run_id=run.id, record_id=record.id if record else None, **finding.diagnostic()))
+    details = finding.diagnostic()
+    details["message"] = printable(details["message"])
+    session.add(Issue(customer_id=run.customer_id, run_id=run.id, record_id=record.id if record else None, **details))
 
 
 # Build flight, vehicle, and assigned-mission lookup sets using only this customer's accepted
 # events. Flights come from arrival/departure events; identifiers appearing on baggage rows do
 # not establish their own dependencies.
 def references(session: Session, customer_id: str) -> tuple[set, set, set]:
-    events = session.scalars(select(Event).where(Event.customer_id == customer_id)).all()
+    def distinct(column, *kinds: str) -> set:
+        return set(session.scalars(select(column).where(Event.customer_id == customer_id, Event.event_type.in_(kinds)).distinct()))
+
     return (
-        {e.flight_id for e in events if e.event_type in ("flight_arrival", "flight_departure")},
-        {e.vehicle_id for e in events if e.event_type == "vehicle_status"},
-        {e.mission_id for e in events if e.event_type == "mission_assigned"},
+        distinct(Event.flight_id, "flight_arrival", "flight_departure"),
+        distinct(Event.vehicle_id, "vehicle_status"),
+        distinct(Event.mission_id, "mission_assigned"),
     )
 
 
@@ -171,92 +194,137 @@ def missing_references(data: dict, known: tuple[set, set, set], strict: bool) ->
     return missing
 
 
-# Compare canonical hashes for the same customer and event ID. Identical content is a duplicate;
-# changed content is a conflict. Accepted rows are never overwritten, and source-only
-# differences remain visible in separate source records.
-def store_event(session: Session, record: Record) -> str:
-    data = record.normalized
-    existing = session.scalar(select(Event).where(Event.customer_id == record.customer_id, Event.event_id == data["event_id"]))
-    if existing:
-        return "duplicate" if existing.canonical_hash == digest(data) else "conflict"
-    session.add(Event(customer_id=record.customer_id, event_id=data["event_id"], event_type=data["event_type"], occurred_at=data["occurred_at"], flight_id=data.get("flight_id"), vehicle_id=data.get("vehicle_id"), mission_id=data.get("mission_id"), normalized=data, canonical_hash=digest(data), source_hash=digest(record.payload), record_id=record.id))
-    session.flush()
-    return "accepted"
+# Keep each IN list well under the bound-parameter limits of both supported databases.
+def chunks(values: Iterable[Any], size: int = 500) -> Iterator[list[Any]]:
+    items = list(values)
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
 
 
-# Process one batch under a single approved setup snapshot. Persist every source attempt, reject
-# individual bad rows, and repeatedly accept records whose dependencies are satisfied. Stop when
-# no progress is possible, retaining remaining records for later recovery. Flush assigns keys;
-# the service commits the whole operation.
+# Everything a batch needs to know about accepted history, read once and then kept current as the
+# batch adds events. Looking this up per record made import time grow with the square of history.
+class Inventory:
+    def __init__(self, session: Session, customer_id: str, records: list[Record]):
+        self.session = session
+        self.customer_id = customer_id
+        self.known = references(session, customer_id)
+        self.established: tuple[set, set, set] = (set(), set(), set())
+        self.hashes: dict[str, str] = {}
+        for ids in chunks({r.normalized["event_id"] for r in records}):
+            rows = session.execute(select(Event.event_id, Event.canonical_hash).where(Event.customer_id == customer_id, Event.event_id.in_(ids)))
+            self.hashes.update(tuple(row) for row in rows)
+
+    def missing(self, data: dict, strict: bool) -> list[Finding]:
+        return missing_references(data, self.known, strict)
+
+    # Same event ID and content is a duplicate; same ID with different content is a conflict.
+    # Accepted rows are never overwritten.
+    def store(self, record: Record) -> str:
+        data, content_hash = record.normalized, digest(record.normalized)
+        existing = self.hashes.get(data["event_id"])
+        if existing:
+            return "duplicate" if existing == content_hash else "conflict"
+        self.session.add(Event(customer_id=self.customer_id, event_id=data["event_id"], event_type=data["event_type"], occurred_at=data["occurred_at"], flight_id=data.get("flight_id"), vehicle_id=data.get("vehicle_id"), mission_id=data.get("mission_id"), normalized=data, canonical_hash=content_hash, source_hash=digest(record.payload), record_id=record.id))
+        self.hashes[data["event_id"]] = content_hash
+        flights, vehicles, missions = self.established
+        if data["event_type"] in ("flight_arrival", "flight_departure"):
+            flights.add(data["flight_id"])
+        elif data["event_type"] == "vehicle_status":
+            vehicles.add(data["vehicle_id"])
+        elif data["event_type"] == "mission_assigned":
+            missions.add(data["mission_id"])
+        return "accepted"
+
+    # References accepted during a pass only count from the next pass. When two rows share an event
+    # ID, which one is accepted then depends on dependency depth, not on where the rows sit.
+    def next_pass(self) -> None:
+        for known, established in zip(self.known, self.established, strict=True):
+            known |= established
+            established.clear()
+
+
+# A corrected retry resolves the earlier rejection or reference issue for the same source ID.
+# Conflicts stay open because a retry does not settle which version was right.
+def resolve_earlier_attempts(session: Session, run: Run, source_ids: set[str]) -> None:
+    for ids in chunks(source_ids):
+        prior = select(Record.id).where(Record.customer_id == run.customer_id, Record.source_event_id.in_(ids))
+        for issue in session.scalars(select(Issue).where(Issue.customer_id == run.customer_id, Issue.record_id.in_(prior), Issue.state == "open", Issue.category != "CONFLICTING_EVENT_ID")):
+            issue.state, issue.resolution = "resolved", f"Corrected/accepted retry in run {run.id}"
+        for record in session.scalars(select(Record).where(Record.customer_id == run.customer_id, Record.source_event_id.in_(ids), Record.outcome == "unresolved")):
+            record.outcome = "superseded"
+
+
+# Process one uploaded file under the approved setup. The service commits the whole operation.
 def ingest(session: Session, customer_id: str, content: bytes, filename: str) -> Run:
-    config, version = get_config(session, customer_id)
+    config, _ = get_config(session, customer_id)
     rows = parse_source(content, config.source_format)
-    run = Run(customer_id=customer_id, filename=filename[:200], source_hash=digest(content.decode("utf-8-sig")), config_version=version, config_snapshot=config.model_dump(mode="json"), total=len(rows), accepted=0, rejected=0, unresolved=0, duplicates=0, conflicts=0)
+    return ingest_rows(session, customer_id, rows, filename, digest(content.decode("utf-8-sig")))
+
+
+# Process parsed rows from a file or an API push. Persist every source attempt, reject individual
+# bad rows, and repeatedly accept records whose dependencies are satisfied. Stop when no progress
+# is possible, retaining the remaining records for later recovery.
+def ingest_rows(session: Session, customer_id: str, rows: list[Any], filename: str, source_hash: str) -> Run:
+    config, version = get_config(session, customer_id)
+    run = Run(customer_id=customer_id, filename=printable(filename)[:200], source_hash=source_hash, config_version=version, config_snapshot=config.model_dump(mode="json"), total=len(rows), accepted=0, rejected=0, unresolved=0, duplicates=0, conflicts=0)
     session.add(run)
     session.flush()
     for field in config.coverage()["missing"]:
         add_issue(session, run, None, Finding("CONFIG_MAPPING_MISSING", f"No mapping for {field}", [field]))
     # Extra source fields are retained in payloads and reported once per file.
     # They are a contract-review warning rather than automatic rejection of good rows.
-    candidates = []
     declared = set(config.mappings.values()) | {a for aliases in config.aliases.values() for a in aliases}
     extras = sorted({str(k) for raw in rows if isinstance(raw, dict) for k in raw if k is not None and k not in declared})
     if extras:
         add_issue(session, run, None, Finding("SCHEMA_DRIFT", f"Unmapped source fields: {', '.join(extras)}", extras, "warning"))
+    # Store every source attempt before deciding whether it can be accepted.
+    # This is why failed, duplicate and conflicting records remain traceable.
+    attempts: list[tuple[Record, list[Finding]]] = []
     for number, raw in enumerate(rows, 1):
         data, findings = normalize(raw, config)
         if config.source_format == "csv" and isinstance(raw, dict) and any(v is None for v in raw.values()):
             data, findings = None, [Finding("MALFORMED_RECORD", "CSV row contains fewer columns than its header")]
-        source_id = None
-        if isinstance(raw, dict):
-            candidate_id = raw.get(config.mappings["event_id"])
-            source_id = str(candidate_id).strip()[:160] if candidate_id is not None else None
-        # Store the source attempt before deciding whether it can be accepted.
-        # This is why failed, duplicate and conflicting records remain traceable.
-        record = Record(customer_id=customer_id, run_id=run.id, row_number=number, source_event_id=source_id, payload=raw, normalized=data, outcome="rejected" if findings else "pending")
-        session.add(record)
-        session.flush()
+        candidate_id = raw.get(config.mappings["event_id"]) if isinstance(raw, dict) else None
+        source_id = printable(str(candidate_id)).strip()[:160] if candidate_id is not None else None
+        attempts.append((Record(customer_id=customer_id, run_id=run.id, row_number=number, source_event_id=source_id, payload=raw, normalized=data, outcome="rejected" if findings else "pending"), findings))
+    session.add_all(record for record, _ in attempts)
+    session.flush()
+    for record, findings in attempts:
         for finding in findings:
             add_issue(session, run, record, finding)
-        if findings:
-            run.rejected += 1
-        else:
-            candidates.append(record)
+        run.rejected += bool(findings)
     # Fixed-point processing accepts dependencies wherever they appear in the batch.
-    pending = candidates
+    pending = [record for record, findings in attempts if not findings]
+    inventory = Inventory(session, customer_id, pending)
+    settled: set[str] = set()
     while pending:
-        known = references(session, customer_id)
-        next_pending = []
+        waiting = []
         for record in pending:
-            existing = session.scalar(select(Event).where(Event.customer_id == customer_id, Event.event_id == record.normalized["event_id"]))
-            if not existing and missing_references(record.normalized, known, config.strict_references):
-                next_pending.append(record)
+            if record.normalized["event_id"] not in inventory.hashes and inventory.missing(record.normalized, config.strict_references):
+                waiting.append(record)
                 continue
-            outcome = store_event(session, record)
-            record.outcome = outcome
-            if outcome == "accepted":
+            record.outcome = inventory.store(record)
+            if record.outcome == "accepted":
                 run.accepted += 1
-            elif outcome == "duplicate":
+            elif record.outcome == "duplicate":
                 run.duplicates += 1
             else:
                 run.conflicts += 1
                 add_issue(session, run, record, Finding("CONFLICTING_EVENT_ID", f"Event {record.normalized['event_id']} differs from immutable accepted history", [config.mappings["event_id"]]))
-            if outcome in ("accepted", "duplicate") and record.source_event_id:
-                # Corrected retries resolve earlier rejection/reference issues, never conflicts.
-                prior_ids = select(Record.id).where(Record.customer_id == customer_id, Record.source_event_id == record.source_event_id, Record.id != record.id)
-                for issue in session.scalars(select(Issue).where(Issue.customer_id == customer_id, Issue.record_id.in_(prior_ids), Issue.state == "open", Issue.category != "CONFLICTING_EVENT_ID")):
-                    issue.state, issue.resolution = "resolved", f"Corrected/accepted retry in run {run.id}"
-                for prior in session.scalars(select(Record).where(Record.id.in_(prior_ids), Record.outcome == "unresolved")):
-                    prior.outcome = "superseded"
+            if record.outcome in ("accepted", "duplicate") and record.source_event_id:
+                settled.add(record.source_event_id)
         # No accepted dependency was added in this pass: another pass cannot help.
         # Breaking here guarantees termination even when references never arrive.
-        if len(next_pending) == len(pending):
+        if len(waiting) == len(pending):
             break
-        pending = next_pending
+        pending = waiting
+        inventory.next_pass()
+    session.flush()
+    resolve_earlier_attempts(session, run, settled)
     for record in pending:
         record.outcome = "unresolved"
         run.unresolved += 1
-        for finding in missing_references(record.normalized, references(session, customer_id), config.strict_references):
+        for finding in inventory.missing(record.normalized, config.strict_references):
             finding.fields = [config.mappings.get(field, field) for field in finding.fields]
             add_issue(session, run, record, finding)
     session.flush()
@@ -269,29 +337,32 @@ def ingest(session: Session, customer_id: str, content: bytes, filename: str) ->
 def reconcile(session: Session, customer_id: str) -> dict:
     """Replay only normalized pending records under their original run's policy."""
     get_config(session, customer_id)
-    records = session.scalars(select(Record).where(Record.customer_id == customer_id, Record.outcome == "unresolved").order_by(Record.id)).all()
+    records = list(session.scalars(select(Record).where(Record.customer_id == customer_id, Record.outcome == "unresolved").order_by(Record.id)))
+    runs = {run.id: run for run in session.scalars(select(Run).where(Run.id.in_(select(Record.run_id).where(Record.customer_id == customer_id, Record.outcome == "unresolved"))))}
+    policies = {run.id: CustomerConfig.model_validate(run.config_snapshot) for run in runs.values()}
     result = {"accepted": 0, "duplicates": 0, "conflicts": 0, "remaining": 0}
+    counter = {"accepted": "accepted", "duplicate": "duplicates", "conflict": "conflicts"}
+    inventory = Inventory(session, customer_id, records)
+    recovered: dict[int, str] = {}
     while records:
-        pending = []
-        known = references(session, customer_id)
+        waiting = []
         for record in records:
-            run = session.get(Run, record.run_id)
-            config = CustomerConfig.model_validate(run.config_snapshot)
-            if missing_references(record.normalized, known, config.strict_references):
-                pending.append(record)
+            config = policies[record.run_id]
+            if inventory.missing(record.normalized, config.strict_references):
+                waiting.append(record)
                 continue
-            outcome = store_event(session, record)
-            record.outcome = outcome
-            result[{"accepted": "accepted", "duplicate": "duplicates", "conflict": "conflicts"}[outcome]] += 1
+            record.outcome = recovered[record.id] = inventory.store(record)
             # Run counters describe the original ingestion; recovery lives in record outcomes.
-            for issue in session.scalars(select(Issue).where(Issue.customer_id == customer_id, Issue.record_id == record.id, Issue.state == "open")):
-                issue.state, issue.resolution = "resolved", f"Dependency reconciliation: {outcome}"
-            if outcome == "conflict":
-                add_issue(session, run, record, Finding("CONFLICTING_EVENT_ID", "Recovered record conflicts with accepted history", [config.mappings["event_id"]]))
-        if len(pending) == len(records):
-            records = pending
+            result[counter[record.outcome]] += 1
+        if len(waiting) == len(records):
             break
-        records = pending
+        records = waiting
+        inventory.next_pass()
+    for ids in chunks(recovered):
+        for issue in session.scalars(select(Issue).where(Issue.customer_id == customer_id, Issue.record_id.in_(ids), Issue.state == "open")):
+            issue.state, issue.resolution = "resolved", f"Dependency reconciliation: {recovered[issue.record_id]}"
+        for record in session.scalars(select(Record).where(Record.id.in_(ids), Record.outcome == "conflict")):
+            add_issue(session, runs[record.run_id], record, Finding("CONFLICTING_EVENT_ID", "Recovered record conflicts with accepted history", [policies[record.run_id].mappings["event_id"]]))
     result["remaining"] = len(records)
     session.flush()
     return result

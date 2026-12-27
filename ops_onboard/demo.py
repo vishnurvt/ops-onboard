@@ -8,13 +8,13 @@ from __future__ import annotations
 import csv
 import io
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from airportops.configuration import parse_config
-from airportops.db import ROOT
-from airportops.domain import CustomerConfig
+from ops_onboard.configuration import parse_config
+from ops_onboard.db import ROOT
+from ops_onboard.domain import CustomerConfig
 
 
 # Serialize records to the chosen source format. CSV uses the union of source keys so optional
@@ -48,7 +48,7 @@ def source_record(config: CustomerConfig, canonical: dict) -> dict:
 def sample_rows(customer_id: str, dirty: bool = True) -> list[dict]:
     config = parse_config((ROOT / "configs" / f"{customer_id}.yaml").read_text(encoding="utf-8"))
     rows = []
-    baseline = datetime(2026, 10, 20, 14, 0, tzinfo=timezone.utc)
+    baseline = datetime(2026, 10, 20, 14, 0, tzinfo=UTC)
     for i in range(12):
         flight = f"AL-{100+i}" if customer_id == "alpha" else f"B_{200+i:04d}"
         vehicle, mission, bag = f"TUG-{i+1:03d}", f"MSN-{i+1:04d}", f"001234{i:04d}"

@@ -1,17 +1,17 @@
-# SQLite stores accepted operational events separately from source attempts, issues, setup
+# The database stores accepted operational events separately from source attempts, issues, setup
 # versions, and check reports. That separation preserves the original evidence even when a retry
 # later succeeds. Every customer-owned table carries customer_id; services must scope all reads
 # as well as writes.
 
-"""Tenant-scoped persistence. Each ingestion is a single SQLite transaction."""
+"""Tenant-scoped persistence on SQLite or PostgreSQL. Each ingestion is a single transaction."""
 from __future__ import annotations
 
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, ForeignKey, String, UniqueConstraint, create_engine, event
+from sqlalchemy import JSON, ForeignKey, Index, String, UniqueConstraint, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parent.parent
 # Use timezone-aware UTC audit timestamps so runs and reports remain comparable regardless of
 # the operating system timezone.
 def now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 # SQLAlchemy registers all mapped tables under this common metadata object. Creating metadata
@@ -74,6 +74,7 @@ class Run(Base):
 # source position, normalized values, and current outcome provide the source-to-result trace.
 class Record(Base):
     __tablename__ = "records"
+    __table_args__ = (Index("ix_records_customer_source", "customer_id", "source_event_id"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"), index=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
@@ -112,7 +113,7 @@ class Issue(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id"), index=True)
     run_id: Mapped[int] = mapped_column(ForeignKey("runs.id"), index=True)
-    record_id: Mapped[int | None] = mapped_column(ForeignKey("records.id"), nullable=True)
+    record_id: Mapped[int | None] = mapped_column(ForeignKey("records.id"), nullable=True, index=True)
     category: Mapped[str]
     severity: Mapped[str]
     message: Mapped[str]
@@ -134,24 +135,40 @@ class Certification(Base):
     checks: Mapped[list] = mapped_column(JSON)
 
 
-# Create the configured SQLite engine and schema. The default file lives under data; tests
-# supply temporary database URLs. A busy timeout accommodates serialized writers, and cross-
-# thread connections support Streamlit and FastAPI execution.
+# Create the engine and schema. The default is a SQLite file under data/; tests and deployments
+# supply their own URL. A plain postgresql:// URL selects the installed psycopg 3 driver.
 def make_engine(url: str | None = None):
-    url = url or os.environ.get("AIRPORTOPS_DB_URL", f"sqlite:///{ROOT / 'data' / 'airportops.db'}")
-    (ROOT / "data").mkdir(exist_ok=True)
-    engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
+    url = url or os.environ.get("OPS_ONBOARD_DB_URL") or f"sqlite:///{ROOT / 'data' / 'ops_onboard.db'}"
+    if url.startswith(("postgres://", "postgresql://")):
+        url = "postgresql+psycopg://" + url.split("://", 1)[1]
+    if url.startswith("postgresql"):
+        engine = create_engine(url, pool_pre_ping=True)
+    else:
+        (ROOT / "data").mkdir(exist_ok=True)
+        # The busy timeout accommodates serialized writers; cross-thread connections support
+        # Streamlit and FastAPI execution.
+        engine = create_engine(url, connect_args={"check_same_thread": False, "timeout": 30})
 
-    # Enable actual foreign-key enforcement for each SQLite connection. WAL permits readers
-    # alongside a writer for file databases; it does not turn SQLite into a multi-writer
-    # database.
-    @event.listens_for(engine, "connect")
-    def configure_sqlite(connection, _):
-        connection.execute("PRAGMA foreign_keys=ON")
-        connection.execute("PRAGMA journal_mode=WAL")
+        # WAL lets readers proceed alongside the single writer. Foreign keys are off by default.
+        @event.listens_for(engine, "connect")
+        def configure_sqlite(connection, _):
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA journal_mode=WAL")
 
-    Base.metadata.create_all(engine)
+    create_schema(engine)
     return engine
+
+
+# Create missing tables, and missing indexes on tables that an older version created. The lock
+# keeps the API and UI from racing each other when both start against an empty PostgreSQL.
+def create_schema(engine) -> None:
+    with engine.begin() as connection:
+        if engine.dialect.name == "postgresql":
+            connection.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('ops_onboard:schema', 0))"))
+        Base.metadata.create_all(connection)
+        for table in Base.metadata.sorted_tables:
+            for index in table.indexes:
+                index.create(connection, checkfirst=True)
 
 
 # Return short-lived sessions bound to one engine. Keeping attributes available after commit

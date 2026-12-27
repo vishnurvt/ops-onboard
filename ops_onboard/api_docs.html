@@ -1,21 +1,22 @@
 <!doctype html>
 <!-- The explorer is served by FastAPI and uses only local CSS/JavaScript.
      It exposes the same service operations as Streamlit for integration clients. -->
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>AirportOps · Offline API explorer</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ops Onboard · Offline API explorer</title>
 <style>
 /* System fonts and a bounded reading width keep this page usable offline.
    Form labels remain native HTML, so the request builder supports keyboard input. */
 *{box-sizing:border-box}body{font:15px/1.6 system-ui,sans-serif;background:#f5f7fa;color:#172b3a;margin:0}header{background:#112d3b;color:#fff;padding:24px max(24px,calc((100% - 1000px)/2))}main{max-width:1000px;padding:28px;margin:auto}h1{font-size:27px;margin:0}h2{font-size:20px}p{color:#627888}header p{color:#9ed3ce;margin:5px 0}section{background:white;border:1px solid #dfe7ec;border-radius:12px;padding:24px;margin:20px 0}label{display:block;font-weight:600;margin:14px 0 5px}input,select,textarea,button{font:inherit;padding:10px;border:1px solid #c7d5de;border-radius:6px;width:100%}textarea{font:13px/1.5 monospace}button{background:#0d7c72;color:white;cursor:pointer;margin-top:16px;font-weight:650;border:0}pre{overflow:auto;background:#eef3f6;padding:18px;max-height:600px;font-size:13px}a{color:#0d7c72}code{color:#0d7c72}.row{display:flex;gap:20px}.row>*{flex:1}#response{white-space:pre-wrap;overflow-wrap:anywhere}button:disabled{opacity:.5}small{color:#627888}
-</style></head><body><header><h1>✈ AIRPORTOPS ONBOARD</h1><p>Offline API explorer · v1.0 · local implementation workspace</p></header><main>
-<p>The API and dashboard share the same service layer and SQLite history. This explorer has no CDN, hosted scripts, or external dependencies. <a href="/openapi.json">Download OpenAPI schema</a> · <a href="http://127.0.0.1:8501">Open dashboard</a></p>
+</style></head><body><header><h1>OPS ONBOARD</h1><p>Offline API explorer · Airport operations example</p></header><main>
+<p>The API and dashboard share one service layer and one database. This page loads nothing from the internet. <a href="/openapi.json">Download OpenAPI schema</a> · <a href="http://127.0.0.1:8501">Open dashboard</a></p>
 <section><h2>Execute a request</h2><label for="endpoint">Operation</label><select id="endpoint">
-<option value="GET /health">GET /health — service status</option><option value="GET /customers">GET /customers — customer list</option><option value="GET /customers/{customer}">GET customer — full workspace snapshot</option><option value="GET /customers/{customer}/readiness">GET readiness</option><option value="GET /customers/{customer}/report">GET readable readiness report</option><option value="POST /profile">POST profile — upload JSON/CSV</option><option value="POST /customers/{customer}/ingest">POST ingest — approved customer adapter</option><option value="POST /customers/{customer}/reconcile">POST reconcile — recover dependencies</option><option value="POST /customers/{customer}/certify">POST certify — run technical checks</option><option value="PUT /customers/{customer}/config">PUT config — versioned YAML/JSON contract</option><option value="POST /customers/{customer}/issues/{issue}/review">POST issue review — audit note</option></select>
+<option value="GET /health">GET /health — service status</option><option value="GET /overview">GET /overview — every airline’s status and blockers</option><option value="GET /customers">GET /customers — customer list</option><option value="GET /customers/{customer}">GET customer — full workspace snapshot</option><option value="GET /customers/{customer}/readiness">GET readiness</option><option value="GET /customers/{customer}/quality">GET quality — trend and main causes</option><option value="GET /customers/{customer}/events">GET events — normalized event feed</option><option value="POST /customers/{customer}/events">POST events — push JSON records</option><option value="GET /customers/{customer}/report">GET readable readiness report</option><option value="POST /profile">POST profile — upload JSON/CSV</option><option value="POST /customers/{customer}/ingest">POST ingest — approved customer adapter</option><option value="POST /customers/{customer}/reconcile">POST reconcile — recover dependencies</option><option value="POST /customers/{customer}/certify">POST certify — run technical checks</option><option value="PUT /customers/{customer}/config">PUT config — versioned YAML/JSON contract</option><option value="POST /customers/{customer}/issues/{issue}/review">POST issue review — audit note</option></select>
+<label for="key">API key (only if the server requires one)</label><input id="key" type="password" autocomplete="off">
 <div class="row"><div><label for="customer">Customer ID</label><input id="customer" value="alpha" maxlength="40"></div><div><label for="format">Profile source format</label><select id="format"><option>json</option><option>csv</option></select></div><div><label for="issue">Issue ID (review only)</label><input id="issue" value="1" type="number" min="1"></div></div>
 <label for="file">Source file (profile / ingest only)</label><input type="file" id="file" accept=".json,.csv">
-<label for="body">JSON request body (configuration / review only)</label><textarea id="body" rows="5" spellcheck="false">{"note": "Reviewed the source and documented an intentional synthetic fixture exclusion."}</textarea>
-<small>Configuration body: {"yaml": "customer_id: alpha\n...", "expected_version": 1}. JSON text is also valid YAML. Existing versions are required for updates; new customers omit the version. Requests change local data when the selected operation writes.</small>
+<label for="body">JSON request body (push / configuration / review only)</label><textarea id="body" rows="5" spellcheck="false">{"note": "Reviewed the source and documented an intentional synthetic fixture exclusion."}</textarea>
+<small>Push body: {"events": [ ... ]} using the airline’s own field names. Configuration body: {"yaml": "customer_id: alpha\n...", "expected_version": 1}. JSON text is also valid YAML. Existing versions are required for updates; new customers omit the version. Requests change local data when the selected operation writes.</small>
 <button id="send">Execute request</button></section><section><h2>Response <small id="status"></small></h2><pre id="response">Choose an operation and execute it.</pre></section>
-<p>Customer scope is enforced by the service. This trusted local prototype has no user authentication. Proposed technical acceptance only; not aviation safety certification.</p></main>
+<p>Keys are scoped to one airline or to operators. Acceptance checks are technical only; they are not aviation safety certification.</p></main>
 <script>
 const byId=id=>document.getElementById(id);
 // Execute only the operation chosen by the engineer. This is a local API client;
@@ -29,13 +30,14 @@ byId('send').addEventListener('click',async()=>{
   // Encode user-entered path segments so names cannot alter the selected route.
   path=path.replace('{customer}',encodeURIComponent(byId('customer').value)).replace('{issue}',encodeURIComponent(byId('issue').value));
   const options={method,headers:{}};
+  if(byId('key').value)options.headers.Authorization='Bearer '+byId('key').value;
   if(path==='/profile'||path.endsWith('/ingest')){
    if(!byId('file').files.length)throw Error('Select a source file first.');
    // Let the browser supply multipart boundaries for uploads. Setting a JSON
    // content type here would prevent FastAPI from receiving the source file.
    const form=new FormData();form.append('file',byId('file').files[0]);options.body=form;
    if(path==='/profile')path+='?source_format='+byId('format').value;
-  }else if(method==='PUT'||path.endsWith('/review')){
+  }else if(method==='PUT'||path.endsWith('/review')||(method==='POST'&&path.endsWith('/events'))){
    // Parse locally to catch malformed request JSON before sending it; the
    // service independently validates the configuration text or review note.
    options.body=JSON.stringify(JSON.parse(byId('body').value));options.headers['Content-Type']='application/json';

@@ -10,8 +10,9 @@ import yaml
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airportops.db import ConfigVersion, Customer, ROOT
-from airportops.domain import CustomerConfig
+from ops_onboard.db import ROOT, ConfigVersion, Customer
+from ops_onboard.domain import CustomerConfig
+from ops_onboard.errors import NotFound, StaleVersion
 
 
 # safe_load reads configuration data without constructing arbitrary Python objects. Parsing and
@@ -28,7 +29,7 @@ def parse_config(text: str) -> CustomerConfig:
 def get_config(session: Session, customer_id: str) -> tuple[CustomerConfig, int]:
     customer = session.get(Customer, customer_id)
     if not customer:
-        raise ValueError(f"Unknown customer: {customer_id}")
+        raise NotFound(f"Unknown customer: {customer_id}")
     row = session.scalar(select(ConfigVersion).where(ConfigVersion.customer_id == customer_id, ConfigVersion.version == customer.active_version))
     return CustomerConfig.model_validate(row.config), row.version
 
@@ -40,7 +41,7 @@ def save_config(session: Session, config: CustomerConfig, expected_version: int 
     customer = session.get(Customer, config.customer_id)
     if customer:
         if expected_version is None or customer.active_version != expected_version:
-            raise ValueError("Configuration changed or version was omitted; reload before saving")
+            raise StaleVersion("Configuration changed or version was omitted; reload before saving")
         customer.active_version += 1
         customer.name = config.name
     else:

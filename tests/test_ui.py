@@ -1,15 +1,18 @@
 """Real Streamlit script-runner tests for the guided workflow."""
 from pathlib import Path
+
 import pytest
 from streamlit.testing.v1 import AppTest
-from airportops.demo import encode
-from airportops.workflow import customer_slug, prepare
+
+from ops_onboard.demo import encode
+from ops_onboard.workflow import customer_slug, prepare
+
 
 # Run the actual Streamlit script with a temporary database. Clear its resource cache between
 # tests so one test cannot reuse another test's service factory.
 @pytest.fixture
-def workspace(tmp_path,monkeypatch):
-    monkeypatch.setenv('AIRPORTOPS_DB_URL',f"sqlite:///{tmp_path / 'ui.db'}")
+def workspace(database_url,monkeypatch):
+    monkeypatch.setenv('OPS_ONBOARD_DB_URL',database_url)
     import streamlit as st
     st.cache_resource.clear()
     yield AppTest.from_file(str(Path(__file__).resolve().parent.parent/'app.py'),default_timeout=40)
@@ -119,3 +122,17 @@ def test_old_import_and_advanced_tools_accessible(workspace):
     button(app,'Validate and save setup').click().run()
     assert not app.exception
     assert any('Setup saved' in s.value for s in app.success)
+
+# The overview must report the seeded airlines' real state and hand over to the import flow with
+# the chosen airline already selected.
+def test_overview_shows_blockers_and_leads_to_import(workspace):
+    app=workspace.run()
+    button(app,'Onboarding overview').click().run()
+    assert not app.exception
+    assert app.title[0].value=='Onboarding overview'
+    assert {m.label:m.value for m in app.metric}=={'Airlines':'2','Ready for review':'0','Blocked':'2','Records waiting':'2'}
+    select(app,'Airline details').select_index(1).run()
+    assert not app.exception
+    button(app,'Import a file for this airline').click().run()
+    assert app.title[0].value=='Airline data integration'
+    assert select(app,'Airline').value=='bravo'

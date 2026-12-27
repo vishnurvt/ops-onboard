@@ -1,7 +1,9 @@
 import pytest
-from airportops.demo import encode,sample_rows
-from airportops.domain import CustomerConfig
-from airportops.workflow import prepare
+
+from ops_onboard.demo import encode, sample_rows
+from ops_onboard.domain import CustomerConfig
+from ops_onboard.workflow import prepare
+
 
 # An unchanged approved setup should import and certify successfully without adding a redundant
 # configuration version.

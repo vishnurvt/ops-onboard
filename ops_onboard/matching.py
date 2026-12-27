@@ -12,7 +12,29 @@ from typing import Any
 import pandas as pd
 from rapidfuzz.fuzz import ratio
 
-from airportops.domain import BASE_FIELDS, CANONICAL_FIELDS
+from ops_onboard.domain import BASE_FIELDS, CANONICAL_FIELDS, STATUSES
+
+# Below this score a suggestion is shown but never pre-selected.
+PREFILL_SCORE = 70
+# Two columns this close for the same shared field are a decision for the engineer.
+PREFILL_MARGIN = 5
+
+ABBREVIATIONS = {"evt": "event", "flt": "flight", "rec": "record", "msg": "message", "ts": "timestamp"}
+# Feeds end identifier names in many ways: flight_no, flightNbr, flight_key, flight_ref.
+IDENTIFIER_WORDS = {"id", "no", "nbr", "num", "number", "key", "ref", "code", "cd"}
+# A word that points to a shared field even inside a longer name, such as outboundFlight. Event
+# identifiers have none: "event" also appears in names for the event's type, time and status.
+TELLING_WORDS = {
+    "event_type": {"type", "activity", "operation"},
+    "occurred_at": {"time", "timestamp", "datetime"},
+    "flight_id": {"flight"},
+    "gate": {"gate", "stand"},
+    "baggage_id": {"bag", "baggage", "luggage"},
+    "vehicle_id": {"vehicle", "tug", "tractor", "equipment"},
+    "mission_id": {"mission", "task", "job"},
+    "status": {"status", "state"},
+}
+KNOWN_STATUS_VALUES = {"AR", "DP", "GC", "SC", "DL", "AV", "AS", "CO"} | {value.upper() for values in STATUSES.values() for value in values}
 
 # The synonym catalog is domain knowledge, not a customer-specific adapter.
 # Customer aliases can add vocabulary without changing the ranking algorithm.
@@ -22,7 +44,7 @@ SYNONYMS = {
     "occurred_at": ["eventTime", "local_time", "timestamp", "scan_time", "recorded_at", "event_ts", "time_stamp"],
     "flight_id": ["fltNum", "flight_no", "flightNumber", "flight", "flt_id"],
     "gate": ["gateCode", "stand", "gate_id", "stand_code"],
-    "baggage_id": ["bagTag", "luggage_ref", "bag_id", "baggage_tag", "bag_ref"],
+    "baggage_id": ["bagTag", "luggage_ref", "bag_id", "baggage_tag", "bag_ref", "license_plate"],
     "vehicle_id": ["vehicleId", "tug_ref", "tractor_id", "vehicle_ref"],
     "mission_id": ["missionId", "task_ref", "job_id", "mission_ref"],
     "status": ["operationalStatus", "state_cd", "state", "status_code", "state_code"],
@@ -33,6 +55,20 @@ SYNONYMS = {
 # comparable without changing source payload keys.
 def key(value: str) -> str:
     return re.sub(r"[^a-z0-9]", "", value.lower())
+
+
+# Split snake_case and camelCase names into words, spelling out common abbreviations.
+def words(value: str) -> list[str]:
+    found = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+", value)
+    return [ABBREVIATIONS.get(word.lower(), word.lower()) for word in found]
+
+
+# Reduce flt_nbr, flightNumber and flight_id to the same thing: what is being identified.
+def subject(value: str) -> tuple[str, ...]:
+    parts = words(value)
+    while len(parts) > 1 and parts[-1] in IDENTIFIER_WORDS:
+        parts.pop()
+    return tuple(parts)
 
 
 # Recognize ISO timestamps and the representative local-time shape for profiling. A shape match
@@ -65,13 +101,12 @@ def value_support(target: str, values: list[str]) -> float:
     if target in patterns:
         return sum(bool(re.fullmatch(patterns[target], v.upper())) for v in values) / len(values)
     if target == "status":
-        statuses = {"AR", "DP", "GC", "SC", "DL", "AV", "AS", "CO", "ARRIVED", "DEPARTED", "AVAILABLE", "SCANNED", "COMPLETED", "ASSIGNED", "DELIVERED", "CHANGED"}
-        return sum(v.upper() in statuses for v in values) / len(values)
+        return sum(v.upper() in KNOWN_STATUS_VALUES for v in values) / len(values)
     return 0
 
 
 # Describe source fields and rank three canonical candidates per field. Name evidence
-# contributes 70 points for an exact alias or up to 50 for fuzzy similarity; patterns add up to
+# contributes 70 points for a known name, 55 for a telling word or up to 50 for similarity; patterns add up to
 # 20 and string compatibility adds 10. Weak margins and competing columns are flagged for human
 # review.
 def profile(rows: list[Any], aliases: dict[str, list[str]] | None = None) -> dict:
@@ -92,14 +127,15 @@ def profile(rows: list[Any], aliases: dict[str, list[str]] | None = None) -> dic
         ranked = []
         for target in CANONICAL_FIELDS:
             names = [target] + SYNONYMS[target] + (aliases or {}).get(target, [])
-            exact = key(field) in {key(name) for name in names}
+            exact = key(field) in {key(name) for name in names} or subject(field) in {subject(name) for name in names}
+            telling = sorted(set(words(field)) & TELLING_WORDS.get(target, set()))
             similarity = max(ratio(key(field), key(name)) for name in names)
             pattern = value_support(target, strings)
             compatible = len(strings) == len(present) and bool(present)
             # Evidence weights are visible and deterministic: name recognition leads,
             # with value patterns and type compatibility supporting the suggestion.
-            score = min(100, (70 if exact else 0.5 * similarity) + 20 * pattern + (10 if compatible else 0))
-            evidence = ["Exact normalized name/alias" if exact else f"Name similarity {similarity:.0f}/100"]
+            score = min(100, (70 if exact else max(55 if telling else 0, 0.5 * similarity)) + 20 * pattern + (10 if compatible else 0))
+            evidence = ["Known name for this field" if exact else f"Name contains '{telling[0]}'" if telling else f"Name similarity {similarity:.0f}/100"]
             if pattern:
                 evidence.append(f"{pattern:.0%} of sampled values match {target} patterns")
             evidence.append("String scalar type is compatible" if compatible else "Empty or incompatible values require review")
@@ -127,3 +163,19 @@ def profile(rows: list[Any], aliases: dict[str, list[str]] | None = None) -> dic
     frame = pd.DataFrame(objects)
     duplicate_rows = int(frame.astype(str).duplicated().sum()) if not frame.empty else 0
     return {"records": len(rows), "object_records": len(objects), "malformed_records": len(rows) - len(objects), "fields": summaries, "suggestions": suggestions, "exact_duplicate_rows": duplicate_rows, "required_base_fields": sorted(BASE_FIELDS), "notice": "Scores are deterministic heuristic rankings, not probabilities. No mappings are applied until explicitly approved."}
+
+
+# Choose at most one source column per shared field, and only on strong evidence. These become the
+# pre-filled selections in review; everything else is left for the engineer to decide.
+def propose(report: dict, mappings: dict[str, str] | None = None) -> dict[str, str]:
+    result = dict(mappings or {})
+    used = set(result.values())
+    for target in CANONICAL_FIELDS:
+        if target in result:
+            continue
+        options = sorted(((s["candidates"][0]["score"], s["source_field"]) for s in report["suggestions"] if s["candidates"][0]["canonical_field"] == target and s["source_field"] not in used), reverse=True)
+        clear = len(options) == 1 or (len(options) > 1 and options[0][0] - options[1][0] >= PREFILL_MARGIN)
+        if clear and options[0][0] >= PREFILL_SCORE:
+            result[target] = options[0][1]
+            used.add(options[0][1])
+    return result

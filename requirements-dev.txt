@@ -1,0 +1,5 @@
+-r requirements.txt
+# Tests, the HTTP client FastAPI's test client needs, and linting.
+pytest>=8,<10
+httpx>=0.27,<1
+ruff>=0.8,<1

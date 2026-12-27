@@ -5,18 +5,22 @@
 
 """Guided import experience. Advanced engineering tools live beside their results."""
 from __future__ import annotations
+
 import io
 import json
 import zipfile
+
 import pandas as pd
 import plotly.express as px
 import streamlit as st
 import yaml
-from airportops.db import ROOT
-from airportops.domain import BASE_FIELDS, CANONICAL_FIELDS, REQUIRED, STATUSES, CustomerConfig, digest
-from airportops.ingestion import normalize
-from airportops.service import Platform
-from airportops.workflow import HELP, LABELS, OUTCOMES, customer_slug, prepare
+
+from ops_onboard.db import ROOT
+from ops_onboard.domain import BASE_FIELDS, CANONICAL_FIELDS, REQUIRED, STATUSES, CustomerConfig, digest
+from ops_onboard.ingestion import normalize
+from ops_onboard.service import Platform
+from ops_onboard.workflow import HELP, LABELS, OUTCOMES, customer_slug, prepare
+
 
 # Cache one service factory per Streamlit process rather than rebuilding the database engine on
 # each widget interaction. Demo initialization is idempotent and preserves existing imports.
@@ -155,7 +159,7 @@ def translations(label, source, draft, saved, options):
     values = sorted({r.get(source).strip() for r in draft['rows'] if isinstance(r, dict) and isinstance(r.get(source), str) and r.get(source).strip()})
     result = dict(saved)
     for value in values:
-        choices = ['Report as unknown'] + options
+        choices = ['Report as unknown', *options]
         initial = saved.get(value, value if value in options else 'Report as unknown')
         selected = st.selectbox(f'{label}: {value}', choices, index=choices.index(initial) if initial in choices else 0, key=f"meaning_{draft['key']}_{label}_{source}_{digest(value)[:12]}", format_func=lambda s: s.replace('_',' ').title())
         if selected == 'Report as unknown':
@@ -325,7 +329,8 @@ def results(service,names):
     # Recovery has airline scope because dependencies can arrive in later files.
     # The banner states that scope explicitly when viewing one historical import.
     if ready['pending_records']:
-        st.info(f"{ready['pending_records']} records across this airline are waiting for a flight, vehicle or mission. Upload the missing information, then retry them.")
+        waiting = ready['pending_records']
+        st.info(f"{waiting} {'record is' if waiting == 1 else 'records are'} waiting for a flight, vehicle or mission. Upload the missing information, then retry.")
         if st.button('Retry waiting records'):
             result = service.reconcile(cid)
             service.certify(cid)
@@ -363,7 +368,7 @@ def results(service,names):
                             except ValueError as exc:
                                 st.error(str(exc))
     with record_tab:
-        outcome = st.selectbox('Record outcome',['All']+list(OUTCOMES),format_func=lambda v:OUTCOMES.get(v,v))
+        outcome = st.selectbox('Record outcome',['All', *list(OUTCOMES)],format_func=lambda v:OUTCOMES.get(v,v))
         filtered = [r for r in records if outcome=='All' or r['outcome']==outcome]
         st.dataframe([{'Source row':r['row'],'Event ID':r['source_event_id'],'Result':OUTCOMES.get(r['outcome'],r['outcome'])} for r in filtered],hide_index=True,width='stretch')
         if filtered:
@@ -417,15 +422,53 @@ def results(service,names):
         st.code(yaml.safe_dump(version['config'],sort_keys=False),language='yaml')
         st.download_button('Download this setup version',yaml.safe_dump(version['config'],sort_keys=False),f"{cid}_v{version['version']}.yaml",'application/yaml')
 
+# Show every airline side by side: where it stands, what blocks it and whether its files are
+# improving. This is the view for deciding which airline needs attention next.
+def portfolio(service):
+    airlines = service.overview()
+    st.title('Onboarding overview')
+    st.write('Where each airline stands, what is blocking it, and whether its data is getting better.')
+    ready = [a for a in airlines if a['status'] == 'READY FOR TECHNICAL REVIEW']
+    for column, label, value in zip(st.columns(4), ['Airlines', 'Ready for review', 'Blocked', 'Records waiting'], [len(airlines), len(ready), sum(a['status'] == 'BLOCKED' for a in airlines), sum(a['pending_records'] for a in airlines)], strict=True):
+        column.metric(label, value)
+    percent = st.column_config.ProgressColumn
+    def whole(share):
+        return None if share is None else round(share, 2)
+
+    st.dataframe(
+        [{'Airline':a['name'], 'Status':a['status'].capitalize(), 'First file usable':whole(a['first_file_usable']), 'Latest file usable':whole(a['latest_file_usable']), 'Saved events':a['accepted_events'], 'Open errors':a['open_errors'], 'Time to ready':'Not yet' if a['minutes_to_ready'] is None else f"{a['minutes_to_ready']:g} min"} for a in airlines],
+        hide_index=True, width='stretch',
+        column_config={'First file usable':percent(format='percent', min_value=0, max_value=1, help='Share of rows in the first import that were saved or already saved.'), 'Latest file usable':percent(format='percent', min_value=0, max_value=1), 'Time to ready':st.column_config.TextColumn(help='From the first import until the acceptance checks first passed.')})
+    chosen = st.selectbox('Airline details', airlines, format_func=lambda a:a['name'])
+    left, right = st.columns(2)
+    with left:
+        st.subheader('What to do next')
+        for action in chosen['next_actions']:
+            st.write('• '+action)
+        if not chosen['next_actions']:
+            st.success('No automated blockers. An engineer can start the technical review.')
+        for blocker in chosen['blockers']:
+            st.caption('Blocked by: '+blocker)
+        if st.button('Import a file for this airline', type='primary'):
+            st.session_state.result_customer = chosen['customer_id']
+            navigate('Upload')
+    with right:
+        st.subheader('Main causes of problems')
+        quality = service.quality(chosen['customer_id'])
+        if quality['causes']:
+            st.dataframe([{'Cause':c['category'].replace('_',' ').capitalize(), 'Seen':c['occurrences'], 'Open':c['still_open'], 'Running share':whole(c['cumulative_share'])} for c in quality['causes']], hide_index=True, width='stretch', column_config={'Running share':percent(format='percent', min_value=0, max_value=1, help='Share of all problems covered by this cause and those above it.')})
+        else:
+            st.info('No problems recorded for this airline.')
+
 # Configure the offline workspace, initialize shared resources, and render exactly one workflow
 # step. Styling controls spacing and narrow-screen wrapping; session state persists business
 # choices across Streamlit reruns.
 def main():
-    st.set_page_config(page_title='AirportOps Onboard',page_icon='✈',layout='wide',initial_sidebar_state='collapsed')
+    st.set_page_config(page_title='Ops Onboard',page_icon='✈',layout='wide',initial_sidebar_state='collapsed')
     st.markdown('''<style>
     .block-container{max-width:1080px;padding-top:4.5rem;padding-bottom:3rem}
     h1{font-size:2.1rem!important;letter-spacing:-.06rem}h2{font-size:1.3rem!important}h3{font-size:1.05rem!important}
-    .brand{font-weight:750;letter-spacing:.12rem;color:#14594F;font-size:.85rem;margin-bottom:1.5rem}
+    .brand{font-weight:750;letter-spacing:.12rem;color:#14594F;font-size:.85rem;margin-bottom:1.5rem}.brand span{font-weight:400;letter-spacing:0;color:#617580;margin-left:.75rem;padding-left:.75rem;border-left:1px solid #C9D5DA}
     .steps{display:flex;gap:12px;margin:1rem 0 2rem}.step{flex:1;padding:12px 16px;border-bottom:3px solid #DEE6E9;color:#617580;font-size:.9rem}.step.active{color:#096C60;border-color:#0D7C72;font-weight:700}
     [data-testid="stMetric"]{background:white;border:1px solid #E1E8EB;padding:15px;border-radius:10px}[data-testid="stMetricValue"]{font-size:1.65rem}.stAppDeployButton{display:none}
     .foot{margin-top:2rem;color:#778A94;font-size:.75rem;border-top:1px solid #DEE6E9;padding-top:1rem}
@@ -435,14 +478,21 @@ def main():
     names = {c['id']:c['name'] for c in service.customers()}
     st.session_state.setdefault('step','Upload')
     st.session_state.setdefault('upload_generation',0)
-    st.markdown('<div class="brand">✈ AIRPORTOPS ONBOARD</div>',unsafe_allow_html=True)
-    st.markdown('<div class="steps">'+''.join(f'<div class="step {"active" if st.session_state.step==label else ""}">{i}. {label}</div>' for i,label in enumerate(['Upload','Review setup','Results'],1))+'</div>',unsafe_allow_html=True)
+    showing_overview = st.session_state.step == 'Overview'
+    brand,switch = st.columns([3,1])
+    brand.markdown('<div class="brand">OPS ONBOARD<span>Airport operations example</span></div>',unsafe_allow_html=True)
+    if switch.button('Import a file' if showing_overview else 'Onboarding overview',width='stretch'):
+        navigate('Upload' if showing_overview else 'Overview')
+    if not showing_overview:
+        st.markdown('<div class="steps">'+''.join(f'<div class="step {"active" if st.session_state.step==label else ""}">{i}. {label}</div>' for i,label in enumerate(['Upload','Review setup','Results'],1))+'</div>',unsafe_allow_html=True)
     if st.session_state.get('flash'):
         st.success(st.session_state.pop('flash'))
     if st.session_state.step == 'Review setup':
         review(service)
     elif st.session_state.step == 'Results':
         results(service,names)
+    elif showing_overview:
+        portfolio(service)
     else:
         upload(service,names)
-    st.markdown('<div class="foot">Local workspace · No external inference · Fictional examples available under Try an example</div>',unsafe_allow_html=True)
+    st.markdown('<div class="foot">All bundled airlines and records are fictional</div>',unsafe_allow_html=True)

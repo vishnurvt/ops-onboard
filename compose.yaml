@@ -1,0 +1,55 @@
+# Local stack: PostgreSQL, the API and the workspace. Every port is published on this machine only.
+name: ops-onboard
+
+x-app: &app
+  build: .
+  image: ops-onboard
+  environment: &environment
+    OPS_ONBOARD_DB_URL: postgresql://ops_onboard:ops_onboard@db:5432/ops_onboard
+    # Set OPS_ONBOARD_API_KEYS to try scoped keys, e.g. "*=<operator key>,alpha=<airline key>".
+    OPS_ONBOARD_API_KEYS: ${OPS_ONBOARD_API_KEYS:-}
+    OPS_ONBOARD_REQUIRE_AUTH: "0"
+  depends_on:
+    seed:
+      condition: service_completed_successfully
+
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ops_onboard
+      POSTGRES_PASSWORD: ops_onboard
+      POSTGRES_DB: ops_onboard
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ops_onboard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Loads the two demo airlines once. Existing airlines and history are left alone.
+  seed:
+    <<: *app
+    command: ["python", "-m", "ops_onboard", "demo"]
+    healthcheck: {disable: true}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    ports: ["127.0.0.1:${API_PORT:-8000}:8000"]
+
+  workspace:
+    <<: *app
+    command: ["streamlit", "run", "app.py", "--server.address", "0.0.0.0", "--server.port", "8501"]
+    ports: ["127.0.0.1:${WORKSPACE_PORT:-8501}:8501"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      start_period: 20s
+
+volumes:
+  db:

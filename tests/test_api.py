@@ -1,8 +1,8 @@
 import yaml
 from fastapi.testclient import TestClient
 
-from airportops.api import create_app
-from airportops.demo import encode, sample_rows
+from ops_onboard.api import create_app
+from ops_onboard.demo import encode, sample_rows
 
 
 # Exercise real HTTP routing against an isolated service: discovery, upload, certification,
@@ -10,7 +10,7 @@ from airportops.demo import encode, sample_rows
 # service flow.
 def test_api_full_customer_flow_and_error_responses(platform):
     with TestClient(create_app(platform)) as client:
-        assert client.get("/health").json()["mode"] == "offline"
+        assert client.get("/health").json() == {"status": "ok"}
         assert "Offline API explorer" in client.get("/docs").text
         assert "cdn.jsdelivr" not in client.get("/docs").text
         assert len(client.get("/customers").json()) == 2
@@ -23,7 +23,7 @@ def test_api_full_customer_flow_and_error_responses(platform):
         assert client.get("/customers/bravo").json()["events"] == []
         assert client.get("/customers/alpha/report").status_code == 200
         assert client.post("/customers/alpha/ingest", files={"file": ("bad.json", b"oops")}).status_code == 422
-        assert client.get("/customers/missing").status_code == 422
+        assert client.get("/customers/missing").status_code == 404
         cfg, _ = platform.config("alpha")
         assert client.put("/customers/alpha/config", json={"yaml": yaml.safe_dump(cfg.model_dump(mode="json")), "expected_version": 1}).json()["version"] == 2
         assert client.put("/customers/alpha/config", json={"yaml": "[bad]", "expected_version": 2}).status_code == 422

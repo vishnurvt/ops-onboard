@@ -4,8 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import yaml
 
-from airportops.demo import encode, sample_rows
-from airportops.ingestion import normalize, normalize_timestamp, parse_source
+from ops_onboard.demo import encode, sample_rows
+from ops_onboard.ingestion import normalize, normalize_timestamp, parse_source
 
 
 # Both source formats must yield the same supported canonical activities and expected UTC
@@ -166,7 +166,7 @@ def test_corrected_pending_retry_supersedes_old_pending_records(platform):
 # Bad YAML, invalid timezone names, malformed regex patterns and invalid replacements must fail
 # as readable setup errors before ingestion.
 def test_invalid_customer_contracts_raise_readable_errors(platform):
-    from airportops.configuration import parse_config
+    from ops_onboard.configuration import parse_config
     for invalid in ("mappings: [", "timezone: [", "[not, a, contract]"):
         with pytest.raises(ValueError):
             parse_config(invalid)

@@ -1,8 +1,8 @@
 import pytest
 import yaml
 
-from airportops.demo import encode, sample_rows
-from airportops.matching import profile
+from ops_onboard.demo import encode, sample_rows
+from ops_onboard.matching import profile
 
 
 # Recognize representative synonyms and value patterns while flagging competing flight columns
@@ -91,7 +91,7 @@ def test_review_audit_does_not_repair_latest_bad_run(platform):
 # inventory counts.
 @pytest.mark.parametrize("customer,ext", [("alpha", "json"), ("bravo", "csv")])
 def test_demo_recovery_reaches_review_without_erasing_history(platform, tmp_path, customer, ext):
-    from airportops.demo import generate
+    from ops_onboard.demo import generate
     generate(tmp_path)
     platform.ingest(customer, encode(sample_rows(customer), ext), "dirty")
     recovery = (tmp_path / f"{customer}_recovery.{ext}").read_bytes()

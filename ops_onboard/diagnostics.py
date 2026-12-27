@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-
 GUIDANCE = {
     "MISSING_REQUIRED_FIELD": (["A required source value is empty.", "A configured field name may no longer match the source."], "Supply the missing value or approve the correct source-field mapping, then retry."),
     "INVALID_DATA_TYPE": (["A scalar field contains a nested object, list, or incompatible value."], "Flatten the source value to the required scalar type; inspect the original payload."),

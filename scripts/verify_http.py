@@ -1,31 +1,37 @@
-# Read-only smoke checks complement in-process tests by exercising actual loopback HTTP servers.
-# Start both interfaces before running this script.
+"""Smoke-check a running stack over real HTTP: scripts/verify_http.py [api URL] [workspace URL].
 
-"""Read-only loopback smoke checks. Start run.py before executing this script."""
+Everything is read-only except the push, which sends an event that is already in the demo data and
+must therefore come back as a duplicate.
+"""
 import json
-from urllib.request import urlopen
+import sys
+from urllib.request import Request, urlopen
+
+API = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+WORKSPACE = sys.argv[2] if len(sys.argv) > 2 else "http://127.0.0.1:8501"
 
 
-# Check seven actual HTTP responses with timeouts and expected content. HTTP 200 alone is
-# insufficient for docs and customer discovery; validate those payloads too.
-def main():
-    for url in (
-        "http://127.0.0.1:8501/_stcore/health",
-        "http://127.0.0.1:8501/",
-        "http://127.0.0.1:8000/health",
-        "http://127.0.0.1:8000/docs",
-        "http://127.0.0.1:8000/openapi.json",
-        "http://127.0.0.1:8000/customers",
-        "http://127.0.0.1:8000/customers/alpha/readiness",
-    ):
-        with urlopen(url, timeout=10) as response:
-            assert response.status == 200
-            body = response.read()
-            if url.endswith("/docs"):
-                assert b"Offline API explorer" in body
-            if url.endswith("/customers"):
-                assert {"alpha", "bravo"} <= {c["id"] for c in json.loads(body)}
-            print(f"PASS {url}")
+def call(url: str, body: dict | None = None) -> str:
+    request = Request(url, json.dumps(body).encode() if body else None, {"Content-Type": "application/json"})
+    with urlopen(request, timeout=10) as response:
+        print(f"PASS {request.get_method()} {url}")
+        return response.read().decode()
+
+
+def main() -> None:
+    call(f"{WORKSPACE}/_stcore/health")
+    call(f"{WORKSPACE}/")
+    assert json.loads(call(f"{API}/health")) == {"status": "ok"}
+    assert json.loads(call(f"{API}/ready")) == {"status": "ready"}
+    assert "Offline API explorer" in call(f"{API}/docs")
+    assert "/customers/{customer_id}/events" in json.loads(call(f"{API}/openapi.json"))["paths"]
+    assert {"alpha", "bravo"} <= {row["customer_id"] for row in json.loads(call(f"{API}/overview"))}
+    page = json.loads(call(f"{API}/customers/alpha/events?limit=1"))
+    event = page["events"][0]
+    record = next(r for r in json.loads(call(f"{API}/customers/alpha"))["records"] if r["id"] == event["source_record_id"])
+    report = json.loads(call(f"{API}/customers/alpha/events", {"events": [record["payload"]]}))
+    assert (report["accepted"], report["duplicates"]) == (0, 1), report
+    assert "ops_onboard_records_total" in call(f"{API}/metrics")
 
 
 if __name__ == "__main__":

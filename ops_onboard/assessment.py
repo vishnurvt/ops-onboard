@@ -5,24 +5,27 @@
 """Transparent technical acceptance and readiness; never aviation safety certification."""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from airportops.configuration import get_config, save_config
-from airportops.db import Certification, Event, Issue, Record, Run, session_factory
-from airportops.demo import encode, source_record
-from airportops.domain import REQUIRED, CustomerConfig, digest
-from airportops.ingestion import ingest, missing_references, references
+from ops_onboard.configuration import get_config, save_config
+from ops_onboard.db import Certification, Event, Issue, Record, Run, session_factory
+from ops_onboard.demo import encode, source_record
+from ops_onboard.domain import REQUIRED, CustomerConfig, digest
+from ops_onboard.ingestion import ingest, missing_references, references
 
 
 # Hash approved setup plus ordered event, record-outcome, and issue-state evidence. A new
 # import, recovery, or issue review invalidates an older report even if accepted inventory is
 # unchanged.
 def fingerprint(session: Session, customer_id: str) -> str:
+    def rows(key, value) -> list[tuple]:
+        return [tuple(row) for row in session.execute(select(key, value).where(key.class_.customer_id == customer_id).order_by(key))]
+
     config, version = get_config(session, customer_id)
-    return digest({"version": version, "config": config.model_dump(mode="json"), "events": [(e.id, e.canonical_hash) for e in session.scalars(select(Event).where(Event.customer_id == customer_id).order_by(Event.id))], "records": [(r.id, r.outcome) for r in session.scalars(select(Record).where(Record.customer_id == customer_id).order_by(Record.id))], "issues": [(i.id, i.state) for i in session.scalars(select(Issue).where(Issue.customer_id == customer_id).order_by(Issue.id))]})
+    return digest({"version": version, "config": config.model_dump(mode="json"), "events": rows(Event.id, Event.canonical_hash), "records": rows(Record.id, Record.outcome), "issues": rows(Issue.id, Issue.state)})
 
 
 # Exercise enabled activity families in a disposable in-memory database using this adapter's
@@ -32,13 +35,13 @@ def pipeline_probes(config: CustomerConfig) -> list[dict]:
     """Execute adversarial scenarios in an isolated, disposable in-memory database."""
     factory = session_factory("sqlite:///:memory:")
     checks = []
-    baseline = datetime(2026, 1, 15, 12, tzinfo=timezone.utc)
+    baseline = datetime(2026, 1, 15, 12, tzinfo=UTC)
     try:
         with factory.begin() as sandbox:
             save_config(sandbox, config)
             canonical = []
             for i, kind in enumerate(dict.fromkeys(config.event_types.values())):
-                from airportops.domain import STATUSES
+                from ops_onboard.domain import STATUSES
                 available = set(config.statuses.values()) & STATUSES[kind]
                 if not available:
                     raise ValueError(f"No compatible status translation for {kind}")

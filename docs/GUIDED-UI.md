@@ -1,6 +1,10 @@
 # Workflow guide
 
-AirportOps follows **Upload → Review setup → Results**. The shared engine applies the same ingestion, validation and technical review rules to each airline through its approved configuration.
+Every onboarding follows **Upload → Review setup → Results**, and every customer goes through the same import, validation and review rules under its own approved setup. This guide uses the included airport operations example, where the customers are airlines.
+
+## Onboarding overview
+
+**Onboarding overview**, at the top right, compares every airline: its status, how usable its first and latest files were, open errors and the time it took to become ready. Choose an airline to see its next actions and the main causes of its problems, then import a file for it directly.
 
 ## Upload
 
@@ -28,4 +32,4 @@ Integration checks run automatically after import and recovery. The technical-re
 - Unchanged setup reuses its version; stale concurrent edits require a fresh review.
 - Original run counters remain historical. Current record outcomes describe later recovery or superseded attempts.
 
-See [verification](VERIFICATION.md) for test coverage and the [README](../README.md) for architecture and operating scope.
+The [engineering notes](ENGINEERING.md) explain the rules behind these screens.
